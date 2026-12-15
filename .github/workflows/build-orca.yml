@@ -1,0 +1,97 @@
+name: Build Orca Windows
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: orca-windows
+  cancel-in-progress: false
+
+jobs:
+  build-windows:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      JOBS: max
+      NODE_OPTIONS: --max-old-space-size=4096
+      TrackFileAccess: 'false'
+      ORCA_RELEASE_JAVASCRIPT_BUILD_IDENTITY: dev
+
+    steps:
+      - name: Checkout Orca source
+        uses: actions/checkout@v6
+        with:
+          repository: suveng/orca
+          ref: suveng/orca-daily-141
+          persist-credentials: false
+
+      - name: Record source commit
+        shell: bash
+        run: |
+          echo "ORCA_BUILD_COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          git rev-parse HEAD
+
+      - name: Setup pnpm
+        uses: pnpm/setup@v2
+        with:
+          install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: package.json
+          package-manager-cache: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install mobile dependencies
+        uses: ./.github/actions/install-mobile-dependencies
+
+      - name: Build Orca application
+        run: pnpm run build:release
+
+      - name: Prepare Electron runtime
+        run: pnpm run ensure:electron-runtime
+
+      - name: Build Windows EXE installer
+        env:
+          ORCA_REUSE_PREPARED_NATIVE_RUNTIME: '1'
+        run: >
+          pnpm exec electron-builder
+          --config config/electron-builder.config.cjs
+          --win
+          --x64
+          --publish never
+
+      - name: Verify installer
+        shell: pwsh
+        run: |
+          $file = "dist/orca-windows-setup.exe"
+          if (!(Test-Path $file)) {
+            throw "Windows installer not found"
+          }
+          $hash = (Get-FileHash $file -Algorithm SHA256).Hash
+          "$hash  orca-windows-setup.exe" | Set-Content dist/SHA256.txt
+          git rev-parse HEAD | Set-Content dist/source-commit.txt
+
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v7
+        with:
+          name: Orca-Lark-Windows-x64
+          path: |
+            dist/orca-windows-setup.exe
+            dist/SHA256.txt
+            dist/source-commit.txt
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
